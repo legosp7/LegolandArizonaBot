@@ -320,22 +320,39 @@ class RestaurantBot(discord.Client):
         local = datetime.now(self.tz)
         if local.weekday() != 0 or local.hour < int(os.getenv("MONDAY_HOUR", "9")):
             return
+        start = datetime.combine(local.date(), time.min, self.tz).astimezone(UTC)
         channel_env = os.getenv("ANNOUNCEMENT_CHANNEL_ID", "").strip()
+        if channel_env:
+            channel_id = int(channel_env)
+            channel = await self.get_channel_messageable(channel_id)
+            owner = getattr(channel, "guild", None)
+            if owner is not None:
+                await self.start_cycle(owner.id, channel_id, week_start=start)
+            return
+
         for guild in self.guilds:
-            monday = (local - timedelta(days=local.weekday())).date()
-            start = datetime.combine(monday, time.min, self.tz).astimezone(UTC)
             async with self.sessions() as session:
-                exists = await session.scalar(select(Cycle.id).where(Cycle.guild_id == guild.id, Cycle.opened_at >= start))
-                previous_channel = await session.scalar(select(Cycle.channel_id).where(Cycle.guild_id == guild.id).order_by(Cycle.id.desc()).limit(1))
-            if exists:
-                continue
-            channel_id = int(channel_env) if channel_env else previous_channel
-            if channel_id:
+                existing = await session.scalar(select(Cycle.id).where(
+                    Cycle.guild_id == guild.id, Cycle.opened_at >= start,
+                ).limit(1))
+                if existing is not None:
+                    continue
+                previous_channels = (await session.scalars(
+                    select(Cycle.channel_id)
+                    .where(Cycle.guild_id == guild.id)
+                    .group_by(Cycle.channel_id)
+                    .order_by(func.max(Cycle.id).desc())
+                )).all()
+            for channel_id in previous_channels:
+                channel = await self.get_channel_messageable(channel_id)
+                if getattr(getattr(channel, "guild", None), "id", None) != guild.id:
+                    continue
                 await self.start_cycle(guild.id, channel_id, week_start=start)
+                break
 
     async def start_cycle(self, guild_id: int, channel_id: int, duration: timedelta = timedelta(hours=24), *, week_start: datetime | None = None, replace_active: bool = False) -> Cycle | None:
         channel = await self.get_channel_messageable(channel_id)
-        if not channel:
+        if getattr(getattr(channel, "guild", None), "id", None) != guild_id:
             return None
         opened, deadline = now_utc(), now_utc() + duration
         cycle = await claim_cycle(self.sessions, guild_id=guild_id, channel_id=channel_id,

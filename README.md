@@ -26,7 +26,7 @@ The bot needs the `bot` and `applications.commands` OAuth scopes plus View Chann
 - `DISCORD_TOKEN`: bot token.
 - `VOTER_ROLE_ID`: the role allowed to recommend, vote, and rate. It is deliberately blank in the example.
 - `ADMIN_ROLE_ID`: optional role whose members can use every admin command. Discord members with Administrator permission retain access.
-- `ANNOUNCEMENT_CHANNEL_ID`: channel for the first automatic Monday post. Later weeks can reuse the most recently stored channel.
+- `ANNOUNCEMENT_CHANNEL_ID`: channel for automatic Monday posts in the server that owns it. When unset, each server can reuse its most recent accessible channel from cycle history that belongs to that server.
 - `BOT_TIMEZONE` and `MONDAY_HOUR`: local weekly opening time.
 - `EVENT_DAY`, `EVENT_HOUR`, `EVENT_MINUTE`, and `EVENT_LOCATION`: scheduled-event defaults. Monday is day `0`; Friday is day `4`. For example, `EVENT_HOUR=18` and `EVENT_MINUTE=30` means 6:30 PM.
 

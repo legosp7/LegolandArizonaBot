@@ -94,7 +94,7 @@ class CycleClaimsTest(unittest.IsolatedAsyncioTestCase):
     async def test_duplicate_start_does_not_send_second_announcement(self):
         from restaurant_bot.bot import RestaurantBot
 
-        channel = SimpleNamespace(send=AsyncMock(return_value=SimpleNamespace(id=123)))
+        channel = SimpleNamespace(guild=SimpleNamespace(id=1), send=AsyncMock(return_value=SimpleNamespace(id=123)))
         client = SimpleNamespace(sessions=self.sessions,
                                  get_channel_messageable=AsyncMock(return_value=channel))
         first = await RestaurantBot.start_cycle(client, 1, 10, week_start=self.week_start)
@@ -102,6 +102,55 @@ class CycleClaimsTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(first)
         self.assertIsNone(second)
         channel.send.assert_awaited_once()
+
+    async def test_monday_configured_channel_only_opens_for_its_owner(self):
+        from restaurant_bot import bot as app
+
+        owner = SimpleNamespace(id=1)
+        other = SimpleNamespace(id=2)
+        channel = SimpleNamespace(guild=owner, send=AsyncMock(return_value=SimpleNamespace(id=123)))
+        client = SimpleNamespace(
+            sessions=self.sessions, tz=app.ZoneInfo("America/Phoenix"), guilds=[other, owner],
+            get_channel_messageable=AsyncMock(return_value=channel),
+        )
+        client.start_cycle = app.RestaurantBot.start_cycle.__get__(client)
+        with patch.object(app, "now_utc", return_value=self.monday), patch.object(app, "datetime", wraps=datetime) as clock, patch.dict(
+            "os.environ", {"ANNOUNCEMENT_CHANNEL_ID": "10", "MONDAY_HOUR": "9"},
+        ):
+            clock.now.side_effect = self.monday.astimezone
+            await app.RestaurantBot.open_monday_cycles(client)
+            await app.RestaurantBot.open_monday_cycles(client)
+
+        channel.send.assert_awaited_once()
+        async with self.sessions() as session:
+            rows = (await session.execute(select(Cycle.guild_id, Cycle.channel_id, Cycle.message_id))).all()
+        self.assertEqual(rows, [(owner.id, 10, 123)])
+
+    async def test_monday_history_ignores_channel_from_another_guild(self):
+        from restaurant_bot import bot as app
+
+        guild = SimpleNamespace(id=1)
+        own_channel = SimpleNamespace(guild=guild, send=AsyncMock(return_value=SimpleNamespace(id=123)))
+        foreign_channel = SimpleNamespace(guild=SimpleNamespace(id=2), send=AsyncMock())
+        old = self.monday - timedelta(days=7)
+        await self.claim(channel_id=11, opened_at=old, status="complete", deadline=None)
+        await self.claim(channel_id=22, opened_at=old + timedelta(seconds=5), status="skipped", deadline=None)
+        client = SimpleNamespace(
+            sessions=self.sessions, tz=app.ZoneInfo("America/Phoenix"), guilds=[guild],
+            get_channel_messageable=AsyncMock(side_effect={11: own_channel, 22: foreign_channel}.get),
+        )
+        client.start_cycle = app.RestaurantBot.start_cycle.__get__(client)
+        with patch.object(app, "now_utc", return_value=self.monday), patch.object(app, "datetime", wraps=datetime) as clock, patch.dict(
+            "os.environ", {"ANNOUNCEMENT_CHANNEL_ID": "", "MONDAY_HOUR": "9"},
+        ):
+            clock.now.side_effect = self.monday.astimezone
+            await app.RestaurantBot.open_monday_cycles(client)
+
+        foreign_channel.send.assert_not_awaited()
+        own_channel.send.assert_awaited_once()
+        async with self.sessions() as session:
+            channel_id = await session.scalar(select(Cycle.channel_id).where(Cycle.status == "recommending"))
+        self.assertEqual(channel_id, 11)
 
     async def test_invalid_force_vote_does_not_cancel_existing_cycle(self):
         import restaurant_bot.bot as app
